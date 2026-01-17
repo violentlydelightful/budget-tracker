@@ -1,0 +1,308 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Budget Tracker</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+</head>
+<body>
+    <div class="app">
+        <header class="header">
+            <div class="logo">
+                <span>💰</span>
+                <h1>Budget Tracker</h1>
+            </div>
+            <div class="period-selector">
+                <select id="period" onchange="loadData()">
+                    <option value="7">Last 7 days</option>
+                    <option value="30" selected>Last 30 days</option>
+                    <option value="90">Last 90 days</option>
+                </select>
+            </div>
+        </header>
+
+        <main class="main">
+            <!-- Summary Cards -->
+            <section class="summary-cards">
+                <div class="card summary-card income">
+                    <div class="card-icon">📈</div>
+                    <div class="card-content">
+                        <span class="card-label">Total Income</span>
+                        <span class="card-value" id="total-income">$0</span>
+                    </div>
+                </div>
+                <div class="card summary-card expenses">
+                    <div class="card-icon">📉</div>
+                    <div class="card-content">
+                        <span class="card-label">Total Expenses</span>
+                        <span class="card-value" id="total-expenses">$0</span>
+                    </div>
+                </div>
+                <div class="card summary-card balance">
+                    <div class="card-icon">💵</div>
+                    <div class="card-content">
+                        <span class="card-label">Balance</span>
+                        <span class="card-value" id="balance">$0</span>
+                    </div>
+                </div>
+                <div class="card summary-card savings">
+                    <div class="card-icon">🎯</div>
+                    <div class="card-content">
+                        <span class="card-label">Savings Rate</span>
+                        <span class="card-value" id="savings-rate">0%</span>
+                    </div>
+                </div>
+            </section>
+
+            <!-- Charts Row -->
+            <section class="charts-row">
+                <div class="card chart-card">
+                    <h2>Spending Trend</h2>
+                    <canvas id="spending-chart"></canvas>
+                </div>
+                <div class="card chart-card">
+                    <h2>Expenses by Category</h2>
+                    <canvas id="category-chart"></canvas>
+                </div>
+            </section>
+
+            <!-- Transactions Section -->
+            <section class="transactions-section">
+                <div class="card">
+                    <div class="card-header">
+                        <h2>Transactions</h2>
+                        <button class="btn-primary" onclick="openModal()">+ Add Transaction</button>
+                    </div>
+                    <div class="transactions-list" id="transactions-list">
+                        <!-- Transactions will be loaded here -->
+                    </div>
+                </div>
+            </section>
+        </main>
+
+        <!-- Add Transaction Modal -->
+        <div id="modal" class="modal" style="display: none;">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <h3>Add Transaction</h3>
+                    <button class="btn-close" onclick="closeModal()">&times;</button>
+                </div>
+                <form id="transaction-form" onsubmit="addTransaction(event)">
+                    <div class="form-group">
+                        <label>Type</label>
+                        <div class="toggle-buttons">
+                            <button type="button" class="toggle-btn active" data-type="expense" onclick="setType('expense')">Expense</button>
+                            <button type="button" class="toggle-btn" data-type="income" onclick="setType('income')">Income</button>
+                        </div>
+                    </div>
+                    <div class="form-group">
+                        <label for="amount">Amount</label>
+                        <input type="number" id="amount" step="0.01" min="0" required placeholder="0.00">
+                    </div>
+                    <div class="form-group">
+                        <label for="description">Description</label>
+                        <input type="text" id="description" required placeholder="What was it for?">
+                    </div>
+                    <div class="form-group">
+                        <label for="category">Category</label>
+                        <select id="category" required>
+                            {% for cat in expense_categories %}
+                            <option value="{{ cat }}">{{ cat }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div class="form-group">
+                        <label for="date">Date</label>
+                        <input type="date" id="date">
+                    </div>
+                    <button type="submit" class="btn-primary btn-full">Add Transaction</button>
+                </form>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        let spendingChart, categoryChart;
+        let transactionType = 'expense';
+        const expenseCategories = {{ expense_categories | tojson }};
+        const incomeCategories = {{ income_categories | tojson }};
+
+        // Initialize
+        document.addEventListener('DOMContentLoaded', () => {
+            document.getElementById('date').valueAsDate = new Date();
+            loadData();
+        });
+
+        async function loadData() {
+            const days = document.getElementById('period').value;
+
+            // Load summary
+            const summaryRes = await fetch(`/api/summary?days=${days}`);
+            const summary = await summaryRes.json();
+
+            document.getElementById('total-income').textContent = formatCurrency(summary.total_income);
+            document.getElementById('total-expenses').textContent = formatCurrency(summary.total_expenses);
+            document.getElementById('balance').textContent = formatCurrency(summary.balance);
+            document.getElementById('savings-rate').textContent = summary.savings_rate + '%';
+
+            // Update balance color
+            const balanceEl = document.getElementById('balance');
+            balanceEl.classList.toggle('positive', summary.balance >= 0);
+            balanceEl.classList.toggle('negative', summary.balance < 0);
+
+            // Load transactions
+            const transRes = await fetch(`/api/transactions?days=${days}`);
+            const transactions = await transRes.json();
+            renderTransactions(transactions);
+
+            // Update charts
+            updateCharts(summary);
+        }
+
+        function renderTransactions(transactions) {
+            const list = document.getElementById('transactions-list');
+
+            if (transactions.length === 0) {
+                list.innerHTML = '<div class="empty-state">No transactions yet. Add one to get started!</div>';
+                return;
+            }
+
+            list.innerHTML = transactions.map(t => `
+                <div class="transaction-item ${t.type}">
+                    <div class="transaction-icon">${t.type === 'income' ? '📈' : '📉'}</div>
+                    <div class="transaction-info">
+                        <span class="transaction-desc">${t.description}</span>
+                        <span class="transaction-meta">${t.category} • ${formatDate(t.date)}</span>
+                    </div>
+                    <div class="transaction-amount ${t.type}">
+                        ${t.type === 'income' ? '+' : '-'}${formatCurrency(t.amount)}
+                    </div>
+                    <button class="btn-delete" onclick="deleteTransaction(${t.id})">×</button>
+                </div>
+            `).join('');
+        }
+
+        function updateCharts(summary) {
+            // Spending trend chart
+            const spendingCtx = document.getElementById('spending-chart').getContext('2d');
+
+            if (spendingChart) spendingChart.destroy();
+
+            spendingChart = new Chart(spendingCtx, {
+                type: 'line',
+                data: {
+                    labels: summary.daily_spending.map(d => formatDate(d.date)),
+                    datasets: [{
+                        label: 'Daily Spending',
+                        data: summary.daily_spending.map(d => d.amount),
+                        borderColor: '#ef4444',
+                        backgroundColor: 'rgba(239, 68, 68, 0.1)',
+                        fill: true,
+                        tension: 0.3
+                    }]
+                },
+                options: {
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    plugins: { legend: { display: false } },
+                    scales: {
+                        y: { beginAtZero: true, grid: { color: 'rgba(255,255,255,0.1)' } },
+                        x: { grid: { display: false } }
+                    }
+                }
+            });
+
+            // Category chart
+            const categoryCtx = document.getElementById('category-chart').getContext('2d');
+
+            if (categoryChart) categoryChart.destroy();
+
+            const categories = Object.keys(summary.expenses_by_category);
+            const amounts = Object.values(summary.expenses_by_category);
+            const colors = ['#ef4444', '#f59e0b', '#10b981', '#3b82f6', '#8b5cf6', '#ec4899', '#06b6d4', '#84cc16'];
+
+            categoryChart = new Chart(categoryCtx, {
+                type: 'doughnut',
+                data: {
+                    labels: categories,
+                    datasets: [{
+                        data: amounts,
+                        backgroundColor: colors.slice(0, categories.length)
+                    }]
+                },
+                options: {
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    plugins: {
+                        legend: {
+                            position: 'right',
+                            labels: { color: '#e5e7eb' }
+                        }
+                    }
+                }
+            });
+        }
+
+        function openModal() {
+            document.getElementById('modal').style.display = 'flex';
+        }
+
+        function closeModal() {
+            document.getElementById('modal').style.display = 'none';
+            document.getElementById('transaction-form').reset();
+            document.getElementById('date').valueAsDate = new Date();
+            setType('expense');
+        }
+
+        function setType(type) {
+            transactionType = type;
+            document.querySelectorAll('.toggle-btn').forEach(btn => {
+                btn.classList.toggle('active', btn.dataset.type === type);
+            });
+
+            // Update categories
+            const select = document.getElementById('category');
+            const cats = type === 'expense' ? expenseCategories : incomeCategories;
+            select.innerHTML = cats.map(c => `<option value="${c}">${c}</option>`).join('');
+        }
+
+        async function addTransaction(e) {
+            e.preventDefault();
+
+            const data = {
+                type: transactionType,
+                amount: document.getElementById('amount').value,
+                description: document.getElementById('description').value,
+                category: document.getElementById('category').value,
+                date: document.getElementById('date').value
+            };
+
+            await fetch('/api/transactions', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(data)
+            });
+
+            closeModal();
+            loadData();
+        }
+
+        async function deleteTransaction(id) {
+            if (!confirm('Delete this transaction?')) return;
+            await fetch(`/api/transactions/${id}`, { method: 'DELETE' });
+            loadData();
+        }
+
+        function formatCurrency(amount) {
+            return '$' + Math.abs(amount).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+        }
+
+        function formatDate(dateStr) {
+            const date = new Date(dateStr);
+            return date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+        }
+    </script>
+</body>
+</html>
